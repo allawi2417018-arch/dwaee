@@ -218,17 +218,17 @@ async function login(email,pass){
  let u=findUserByEmail(email);
  if(!u||passwordOf(u)!==pass)throw Error("البريد الإلكتروني أو كلمة المرور غير صحيحة");
  if(cleanStatus(u["الحالة"]).toLowerCase().includes("موقوف"))throw Error("هذا الحساب موقوف، يرجى التواصل مع الإدارة");
- const w=findWarehouseForAccount(u,user._warehouseRow);user={email:emailKey(u["الايميل"]),name:u["الاسم الثلاثي"],role:u["نوع الحساب"],code:u["كود المستودع"],pharmacy:u["اسم الصيدلية"],governorate:u["المحافظة"],phone:u["رقم الهاتف"],_userRow:u._row??null,_warehouseRow:w?._row??null};saveSession();page=defaultPage();renderApp();
+ const w=findWarehouseForAccount(u,null);user={email:emailKey(u["الايميل"]),name:u["الاسم الثلاثي"],role:u["نوع الحساب"],code:u["كود المستودع"],pharmacy:u["اسم الصيدلية"],governorate:u["المحافظة"],phone:u["رقم الهاتف"],_userRow:u._row??null,_warehouseRow:w?._row??null};saveSession();page=defaultPage();renderApp();
 }
 function accountHasWarehouseSubscription(){return !!user&&!isOwner()&&["مدير المستودع","محاسب","مستودع داخلي","مندوب"].includes(String(user.role||"").trim())}
-function findWarehouseForAccount(account=user,rowHint=user?._warehouseRow){
- if(!account)return null;
+function findWarehouseForAccount(account=user,rowHint=(user&&user._warehouseRow)!=null?user._warehouseRow:null){
+ if(!account||!Array.isArray(db.warehouses))return null;
  const code=String(account["كود المستودع"]??account.code??"").trim();
  const email=emailKey(account["الايميل"]??account.email);
  let w=null;
- if(String(account["نوع الحساب"]??account.role)==="مدير المستودع"&&email)w=db.warehouses.find(x=>emailKey(x["ايميل المدير"])===email)||null;
- if(!w&&code)w=db.warehouses.find(x=>normKey(x["كود المستودع"])===normKey(code))||null;
- if(!w&&rowHint!=null)w=db.warehouses.find(x=>String(x._row)===String(rowHint))||null;
+ if(String(account["نوع الحساب"]??account.role)==="مدير المستودع"&&email)w=db.warehouses.find(x=>x&&emailKey(x["ايميل المدير"])===email)||null;
+ if(!w&&code)w=db.warehouses.find(x=>x&&normKey(x["كود المستودع"])===normKey(code))||null;
+ if(!w&&rowHint!=null)w=db.warehouses.find(x=>x&&x._row!=null&&String(x._row)===String(rowHint))||null;
  return w;
 }
 function logoutToAuth(){stopBackgroundPolling();localStorage.removeItem("dawai_session");user=null;cart=[];page="";authMode="login";authScreen()}
@@ -320,7 +320,7 @@ function openAccountEditor(){
  const isManager=user.role==="مدير المستودع";
  const isPharmacist=user.role==="صيدلي";
  const u=findUserByEmail(user.email)||db.users.find(x=>String(x._row)===String(user._userRow));
- const w=isManager?(findManagerWarehouse(user.code,user.email)||db.warehouses.find(x=>String(x._row)===String(user._warehouseRow))):null;
+ const w=isManager?(findManagerWarehouse(user.code,user.email)||db.warehouses.find(x=>x&&x._row!=null&&user&&user._warehouseRow!=null&&String(x._row)===String(user._warehouseRow))):null;
  if(!u||u._row==null){notify("تعذر العثور على سطر الحساب في ورقة Users؛ لم يتم إنشاء سجل جديد",true);return;}
  if(isManager&&(!w||w._row==null)){notify("تعذر العثور على سطر المستودع في ورقة Warehouses؛ لم يتم إنشاء سجل جديد",true);return;}
  const previousPage=page;
@@ -372,8 +372,8 @@ function normalizeProduct(item){
 }
 function normKey(v){return String(v??"").replace(/\s+/g,"").toUpperCase()}
 function findUserByEmail(email){const key=emailKey(email);return db.users.find(x=>emailKey(x["الايميل"])===key)}
-function warehouseByCode(c){return db.warehouses.find(w=>normKey(w["كود المستودع"])===normKey(c))}
-function findManagerWarehouse(code,email){const keyEmail=emailKey(email);return keyEmail?db.warehouses.find(w=>emailKey(w["ايميل المدير"])===keyEmail):null}
+function warehouseByCode(c){return (Array.isArray(db.warehouses)?db.warehouses:[]).find(w=>w&&normKey(w["كود المستودع"])===normKey(c))||null}
+function findManagerWarehouse(code,email){const rows=Array.isArray(db.warehouses)?db.warehouses:[],keyEmail=emailKey(email),keyCode=normKey(code);return (keyEmail?rows.find(w=>w&&emailKey(w["ايميل المدير"])===keyEmail):null)||(keyCode?rows.find(w=>w&&normKey(w["كود المستودع"])===keyCode):null)||null}
 function cacheWarehouse(w){const i=db.warehouses.findIndex(x=>x._row!=null&&String(x._row)===String(w._row));if(i>=0)db.warehouses[i]={...db.warehouses[i],...w};else db.warehouses.push(w);try{localStorage.setItem("dawai_warehouses",JSON.stringify(db.warehouses))}catch(e){}}
 function productWarehouseCode(product){
  const keys=Object.keys(product||{});
@@ -434,7 +434,7 @@ function openProductEditor(productCode){
 }
 function renderEmployees(c){
  const em=db.users.filter(u=>normKey(u["كود المستودع"])===normKey(user.code));
- const warehouse=findManagerWarehouse(user.code,user.email)||db.warehouses.find(x=>String(x._row)===String(user._warehouseRow))||{};
+ const warehouse=findManagerWarehouse(user.code,user.email)||db.warehouses.find(x=>x&&x._row!=null&&user&&user._warehouseRow!=null&&String(x._row)===String(user._warehouseRow))||{};
  const warehouseCode=String(user.code||warehouse["كود المستودع"]||"").trim();
  const subscriptionActive=activeWh(warehouse);
  const expiryDate=String(warehouse["تاريخ انتهاء الاشتراك"]??"").trim().slice(0,10);
