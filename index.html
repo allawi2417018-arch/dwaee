@@ -51,7 +51,8 @@ async function api(payload){
 const SHEET_COLUMNS={
  users:["الاسم الثلاثي","الايميل","نوع الحساب","كود المستودع","رقم الهاتف","الحالة","اسم الصيدلية","المحافظة"],
  warehouses:["كود المستودع","اسم المستودع","الشعار","المحافظة","تاريخ انتهاء الاشتراك","حالة الاشتراك","ايميل المدير","الحد الاقصى للموظفين"],
- products:["اسم الدواء","العيار و الشركة","السعر","صورة","كود المستودع","اسم المستودع","متوفر","الحالة","كود الدواء","الكمية"]
+ products:["اسم الدواء","العيار و الشركة","السعر","صورة","كود المستودع","اسم المستودع","متوفر","الحالة","كود الدواء","الكمية"],
+ orders:["رقم الطلب","كود المستودع","تفاصيل الأدوية والكمية","اجمالي الفاتورة","حالة الطلب","اسم المستودع","اسم الصيدلية","المحافظة"]
 };
 function normalizeHeaderKey(value){
  return String(value??"").toLowerCase().normalize("NFKC")
@@ -259,18 +260,24 @@ function defaultPage(){return isOwner()?"الإدارة":user.role==="صيدلي
 function navItems(){if(isOwner())return ["الإدارة"];if(user.role==="صيدلي")return ["المستودعات","السلة","طلبياتي"];if(user.role==="مندوب")return ["مستودعي","السلة"];if(user.role==="مدير المستودع")return ["الطلبيات","الأدوية","الموظفون والتقارير"];return ["الطلبيات","الأدوية"]}
 const icons={"الإدارة":"⚙️","المستودعات":"🏥","مستودعي":"🏬","السلة":"🛒","طلبياتي":"📦","الطلبيات":"📋","الأدوية":"💊","الموظفون والتقارير":"👥"};
 function warehouseOrderIdentity(){
- const code=String(user?.code??"").trim().toUpperCase();
- const warehouse=(Array.isArray(db.warehouses)?db.warehouses:[]).find(w=>String(w?.["كود المستودع"]??"").trim().toUpperCase()===code)
-  || (Array.isArray(db.warehouses)?db.warehouses:[]).find(w=>emailKey(w?.["ايميل المدير"])===emailKey(user?.email));
- const name=String(warehouse?.["اسم المستودع"]??user?.warehouseName??user?.whName??"").trim().replace(/\s+/g," ").toLocaleLowerCase();
- return {code,name};
+ // بيانات الجلسة لها الأولوية، وعند نقصها نستكملها من Warehouses عبر كود المستودع أو بريد المستخدم.
+ const sessionCode=String(user?.code??user?.["كود المستودع"]??"").trim();
+ const sessionName=String(user?.warehouseName??user?.whName??user?.["اسم المستودع"]??"").trim();
+ const email=emailKey(user?.email??user?.["الايميل"]);
+ const warehouses=Array.isArray(db.warehouses)?db.warehouses:[];
+ let warehouse=null;
+ if(sessionCode)warehouse=warehouses.find(w=>String(w?.["كود المستودع"]??"").trim().toUpperCase()===sessionCode.toUpperCase())||null;
+ if(!warehouse&&email)warehouse=warehouses.find(w=>emailKey(w?.["ايميل المدير"])===email)||null;
+ const code=(sessionCode||String(warehouse?.["كود المستودع"]??"").trim()).toUpperCase();
+ const name=(sessionName||String(warehouse?.["اسم المستودع"]??"").trim()).toUpperCase();
+ return {code,name,warehouse};
 }
 function warehouseOrders(){
  const identity=warehouseOrderIdentity();
  return (Array.isArray(db.orders)?db.orders:[]).filter(o=>{
-  // ورقة Orders: [رقم الطلب، كود المستودع، التفاصيل، الإجمالي، الحالة، اسم المستودع، الصيدلية، المحافظة]
+  // Orders بالترتيب الثابت: رقم الطلب، كود المستودع، التفاصيل، الإجمالي، الحالة، اسم المستودع، الصيدلية، المحافظة.
   const orderCode=String(o?.["كود المستودع"]??"").trim().toUpperCase();
-  const orderName=String(o?.["اسم المستودع"]??"").trim().replace(/\s+/g," ").toLocaleLowerCase();
+  const orderName=String(o?.["اسم المستودع"]??"").trim().toUpperCase();
   return (!!identity.code&&orderCode===identity.code)||(!!identity.name&&orderName===identity.name);
  });
 }
@@ -433,7 +440,7 @@ function renderCart(c){if(!cart.length){c.innerHTML=`<div class="panel">${empty(
  let btn=$("#sendOrder");busyButton(btn,true);try{let w=warehouseByCode(cart[0].code);let orderId="ORD-"+id();let sum=cart.reduce((s,x)=>s+Number(x.product["السعر"]||0)*x.qty,0);let detail=cart.map(x=>`${x.product["اسم الدواء"]} × ${x.qty}`).join("، ");await append("orders",[orderId,cart[0].code,detail,sum,"جديد",w?.["اسم المستودع"]||cart[0].product["اسم المستودع"],pharmacy,gov]);for(let x of cart)await append("details",[id(),orderId,user.email,cart[0].code,x.product["اسم الدواء"],x.product["السعر"],x.qty,Number(x.product["السعر"]||0)*x.qty,pharmacy]);cart=[];await readAll();notify("تم إرسال الطلبية بنجاح");renderPage();renderNavBadges()}catch(e){notify(e.message,true)}finally{busyButton(btn,false,"إرسال الطلبية")}};
 }
 function renderMyOrders(c){let rows=db.orders.filter(o=>String(o["اسم الصيدلية"])===String(user.pharmacy||user.name));c.innerHTML=`<div class="panel"><div class="panelhead"><h2>الطلبيات السابقة</h2><span class="pill">${rows.length} طلب</span></div>${orderTable(rows,false)}</div>`}
-function orderTable(rows,manage){return rows.length?`<div class="tablewrap"><table><thead><tr><th>رقم الطلب</th><th>الصيدلية</th><th>التفاصيل</th><th>الإجمالي</th><th>الحالة</th>${manage?"<th>الإجراء</th>":""}</tr></thead><tbody>${rows.map(o=>`<tr><td>${esc(o["رقم الطلب"])}</td><td>${esc(o["اسم الصيدلية"])}</td><td>${esc(o["تفاصيل الأدوية والكمية"])}</td><td>${money(o["اجمالي الفاتورة"])}</td><td>${statusPill(o["حالة الطلب"])}</td>${manage?`<td><div class="actions"><button class="btn success small" data-accept="${esc(o._row)}">تم التجهيز</button><button class="btn danger small" data-reject="${esc(o._row)}">رفض</button></div></td>`:""}</tr>`).join("")}</tbody></table></div>`:empty("لا توجد طلبيات")}
+function orderTable(rows,manage){return rows.length?`<div class="tablewrap"><table><thead><tr><th>رقم الطلب</th>${manage?"<th>كود المستودع</th>":""}<th>الصيدلية</th>${manage?"<th>المحافظة</th>":""}<th>التفاصيل</th><th>الإجمالي</th><th>الحالة</th>${manage?"<th>الإجراء</th>":""}</tr></thead><tbody>${rows.map(o=>`<tr><td>${esc(o["رقم الطلب"])}</td>${manage?`<td>${esc(o["كود المستودع"])}</td>`:""}<td>${esc(o["اسم الصيدلية"])}</td>${manage?`<td>${esc(o["المحافظة"])}</td>`:""}<td>${esc(o["تفاصيل الأدوية والكمية"])}</td><td>${money(o["اجمالي الفاتورة"])}</td><td>${statusPill(o["حالة الطلب"])}</td>${manage?`<td><div class="actions"><button class="btn success small" data-accept="${esc(o._row)}">تم التجهيز</button><button class="btn danger small" data-reject="${esc(o._row)}">رفض</button></div></td>`:""}</tr>`).join("")}</tbody></table></div>`:empty("لا توجد طلبيات")}
 function statusPill(s){let x=String(s||"جديد");return `<span class="pill ${x.includes("مرفوض")?"red":x.includes("تجهيز")?"green":"amber"}">${esc(x)}</span>`}
 function renderWarehouseOrders(c){let rows=warehouseOrders();c.innerHTML=`<div class="panel"><div class="panelhead"><h2>طلبات المستودع</h2><span class="pill">${rows.length} طلب</span></div>${orderTable(rows,true)}</div>`;document.querySelectorAll("[data-accept]").forEach(b=>b.onclick=()=>changeOrder(b.dataset.accept,"تم التجهيز"));document.querySelectorAll("[data-reject]").forEach(b=>b.onclick=async()=>{let reason=prompt("اكتب سبب رفض الطلبية:");if(reason===null)return;await changeOrder(b.dataset.reject,"مرفوض: "+reason)})}
 async function changeOrder(row,status){try{const order=db.orders.find(o=>String(o._row)===String(row));if(!order)throw Error("تعذر العثور على الطلبية");if(status==="تم التجهيز"&&String(order["حالة الطلب"]||"")!=="تم التجهيز"){const lines=db.details.filter(d=>String(d["رقم الطلب"])===String(order["رقم الطلب"]));if(!lines.length)throw Error("لا توجد تفاصيل أصناف لهذه الطلبية؛ لم يتم خصم المخزون");for(const line of lines){const product=db.products.find(p=>normKey(productWarehouseCode(p))===normKey(order["كود المستودع"])&&String(p["اسم الدواء"])===String(line["اسم الدواء"]));if(!product)throw Error("لم يتم العثور على الدواء: "+line["اسم الدواء"]);const qty=Number(line["الكمية"]||0),stock=Number(product["الكمية"]??0);if(!Number.isFinite(qty)||qty<0||stock<qty)throw Error("الكمية غير كافية للدواء: "+line["اسم الدواء"]+" (المتوفر: "+stock+")")}for(const line of lines){const product=db.products.find(p=>normKey(productWarehouseCode(p))===normKey(order["كود المستودع"])&&String(p["اسم الدواء"])===String(line["اسم الدواء"]));const remaining=Number(product["الكمية"]??0)-Number(line["الكمية"]||0);await update("products",product._row,10,remaining);product["الكمية"]=remaining;if(remaining===0){await update("products",product._row,7,"لا");product["متوفر"]="لا"}}}await update("orders",row,5,status);await readAll();renderPage();renderNavBadges();notify(status==="تم التجهيز"?"تم تجهيز الطلبية وخصم الكميات من المخزون":"تم تحديث حالة الطلبية")}catch(e){notify(e.message||"تعذر تحديث الطلبية",true)}}
