@@ -1,0 +1,15 @@
+{
+  "name": "دوائي",
+  "short_name": "دوائي",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f294a",
+  "theme_color": "#0f294a",
+  "icons": [
+    {
+      "src": "IMG-20261222-WA0005.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg"
+    }
+  ]
+}
