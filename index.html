@@ -442,13 +442,28 @@ function renderCart(c){if(!cart.length){c.innerHTML=`<div class="panel">${empty(
  let btn=$("#sendOrder");busyButton(btn,true);try{let w=warehouseByCode(cart[0].code);let orderId="ORD-"+id();let sum=cart.reduce((s,x)=>s+Number(x.product["السعر"]||0)*x.qty,0);let detail=cart.map(x=>`${x.product["اسم الدواء"]} × ${x.qty}`).join("، ");await append("orders",[orderId,cart[0].code,detail,sum,"جديد",w?.["اسم المستودع"]||cart[0].product["اسم المستودع"],pharmacy,gov]);for(let x of cart)await append("details",[id(),orderId,user.email,cart[0].code,x.product["اسم الدواء"],x.product["السعر"],x.qty,Number(x.product["السعر"]||0)*x.qty,pharmacy]);cart=[];await readAll();notify("تم إرسال الطلبية بنجاح");renderPage();renderNavBadges()}catch(e){notify(e.message,true)}finally{busyButton(btn,false,"إرسال الطلبية")}};
 }
 function renderMyOrders(c){let rows=db.orders.filter(o=>String(o["اسم الصيدلية"])===String(user.pharmacy||user.name));c.innerHTML=`<div class="panel"><div class="panelhead"><h2>الطلبيات السابقة</h2><span class="pill">${rows.length} طلب</span></div>${orderTable(rows,false)}</div>`}
-function orderTable(rows,manage){return rows.length?`<div class="tablewrap"><table><thead><tr><th>رقم الطلب</th>${manage?"<th>كود المستودع</th>":""}<th>الصيدلية</th>${manage?"<th>المحافظة</th>":""}<th>التفاصيل</th><th>الإجمالي</th><th>الحالة</th>${manage?"<th>الإجراء</th>":""}</tr></thead><tbody>${rows.map(o=>{const state=String(o["حالة الطلب"]||"").trim(),done=state==="تم التجهيز",rejected=state.startsWith("مرفوض"),action=done?`<span style="color:var(--green);font-weight:800">مكتمل ✓</span>`:rejected?`<span style="color:var(--red);font-weight:800">تم الرفض ✕</span>`:(state==="جديد"||state==="قيد المراجعة")?`<div class="actions"><button class="btn success small" data-accept="${esc(o._row)}">تم التجهيز</button><button class="btn danger small" data-reject="${esc(o._row)}">رفض</button></div>`:`<span class="muted">—</span>`;return `<tr><td>${esc(o["رقم الطلب"])}</td>${manage?`<td>${esc(o["كود المستودع"])}</td>`:""}<td>${esc(o["اسم الصيدلية"])}</td>${manage?`<td>${esc(o["المحافظة"])}</td>`:""}<td>${esc(o["تفاصيل الأدوية والكمية"])}</td><td>${money(o["اجمالي الفاتورة"])}</td><td>${statusPill(state)}</td>${manage?`<td><div class="actions">${action}<button type="button" class="btn small print-order-btn" data-print-order="${esc(o._row)}">🖨️ طباعة</button></div></td>`:""}</tr>`}).join("")}</tbody></table></div>`:empty("لا توجد طلبيات")}
+const PRINTED_INVOICES_STORAGE_KEY="dawai_printed_invoices_v1";
+function printedInvoiceIds(){
+ try{const value=JSON.parse(localStorage.getItem(PRINTED_INVOICES_STORAGE_KEY)||"[]");return Array.isArray(value)?value.map(String):[]}
+ catch(e){return []}
+}
+function invoicePrintId(order){
+ // رقم الطلب هو المعرف الظاهر للمستخدم، مع كود المستودع لتفادي تكرار الأرقام بين المستودعات.
+ return [String(order?.["كود المستودع"]||""),String(order?.["رقم الطلب"]??order?._row??"")].join("::");
+}
+function isInvoicePrinted(order){return printedInvoiceIds().includes(invoicePrintId(order))}
+function markInvoicePrinted(order){
+ const ids=printedInvoiceIds(),id=invoicePrintId(order);
+ if(!ids.includes(id)){ids.push(id);localStorage.setItem(PRINTED_INVOICES_STORAGE_KEY,JSON.stringify(ids))}
+}
+function orderTable(rows,manage){return rows.length?`<div class="tablewrap"><table><thead><tr><th>رقم الطلب</th>${manage?"<th>كود المستودع</th>":""}<th>الصيدلية</th>${manage?"<th>المحافظة</th>":""}<th>التفاصيل</th><th>الإجمالي</th><th>الحالة</th>${manage?"<th>الإجراء</th>":""}</tr></thead><tbody>${rows.map(o=>{const state=String(o["حالة الطلب"]||"").trim(),done=state==="تم التجهيز",rejected=state.startsWith("مرفوض"),action=done?`<span style="color:var(--green);font-weight:800">مكتمل ✓</span>`:rejected?`<span style="color:var(--red);font-weight:800">تم الرفض ✕</span>`:(state==="جديد"||state==="قيد المراجعة")?`<div class="actions"><button class="btn success small" data-accept="${esc(o._row)}">تم التجهيز</button><button class="btn danger small" data-reject="${esc(o._row)}">رفض</button></div>`:`<span class="muted">—</span>`;return `<tr><td>${esc(o["رقم الطلب"])}</td>${manage?`<td>${esc(o["كود المستودع"])}</td>`:""}<td>${esc(o["اسم الصيدلية"])}</td>${manage?`<td>${esc(o["المحافظة"])}</td>`:""}<td>${esc(o["تفاصيل الأدوية والكمية"])}</td><td>${money(o["اجمالي الفاتورة"])}</td><td>${statusPill(state)}</td>${manage?`<td><div class="actions">${action}${isInvoicePrinted(o)?`<span class="muted printed-invoice-status" style="font-weight:800">تمت الطباعة ✓</span>`:`<button type="button" class="btn small print-order-btn" data-print-order="${esc(o._row)}">🖨️ طباعة</button>`}</div></td>`:""}</tr>`}).join("")}</tbody></table></div>`:empty("لا توجد طلبيات")}
 function statusPill(s){let x=String(s||"جديد");return `<span class="pill ${x.includes("مرفوض")?"red":x.includes("تجهيز")?"green":"amber"}">${esc(x)}</span>`}
 function renderWarehouseOrders(c){let rows=warehouseOrders();c.innerHTML=`<div class="panel"><div class="panelhead"><h2>طلبات المستودع</h2><span class="pill">${rows.length} طلب</span></div>${orderTable(rows,true)}</div>`;document.querySelectorAll("[data-accept]").forEach(b=>b.onclick=()=>changeOrder(b.dataset.accept,"تم التجهيز"));document.querySelectorAll("[data-reject]").forEach(b=>b.onclick=async()=>{let reason=prompt("اكتب سبب رفض الطلبية:");if(reason===null)return;await changeOrder(b.dataset.reject,"مرفوض: "+reason)});document.querySelectorAll("[data-print-order]").forEach(b=>b.onclick=()=>printWarehouseOrder(b.dataset.printOrder))}
 
 function printWarehouseOrder(row){
  const order=(Array.isArray(db.orders)?db.orders:[]).find(o=>String(o._row)===String(row));
  if(!order){alert("تعذر العثور على الطلبية");return}
+ if(isInvoicePrinted(order)){alert("تمت طباعة فاتورة هذه الطلبية مسبقاً");renderPage();return}
  const orderId=String(order["رقم الطلب"]??"").trim();
  const warehouseCode=order["كود المستودع"]||user?.warehouseCode||user?.["كود المستودع"];
  const identity=warehouseOrderIdentity();
@@ -606,7 +621,21 @@ function printWarehouseOrder(row){
  modal.querySelector(".invoice-close").onclick=close;
  modal.addEventListener("click",e=>{if(e.target===modal)close()});
  document.addEventListener("keydown",escClose);
- modal.querySelector(".invoice-confirm-print").onclick=()=>window.print();
+ modal.querySelector(".invoice-confirm-print").onclick=()=>{
+  if(modal.dataset.printStarted==="1")return;
+  try{markInvoicePrinted(order)}catch(e){console.warn("تعذر حفظ حالة الطباعة",e)}
+  modal.dataset.printStarted="1";
+  const tableButton=[...document.querySelectorAll("[data-print-order]")].find(el=>String(el.dataset.printOrder)===String(row));
+  if(tableButton){
+   const status=document.createElement("span");
+   status.className="muted printed-invoice-status";
+   status.style.fontWeight="800";
+   status.textContent="تمت الطباعة ✓";
+   tableButton.replaceWith(status);
+  }
+  modal.querySelector(".invoice-confirm-print").disabled=true;
+  window.print();
+ };
  const recalc=()=>{
   let totalDiscount=0;
   modal.querySelectorAll("[data-invoice-row]").forEach((tr,i)=>{
