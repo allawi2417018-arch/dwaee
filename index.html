@@ -106,7 +106,9 @@ function normalizeSheetRow(row,columns){
   const rawQuantity=normalized["الكمية"];
   if((rawQuantity===undefined||rawQuantity===null||String(rawQuantity).trim()==="")&&String(normalized["متوفر"]||"").trim()==="نعم")normalized["الكمية"]=100;
  }
- if(row&&typeof row==="object"){
+ if(row&&typeof row==="object"&&!Array.isArray(row)){
+  // احتفظ بالأعمدة الإضافية (مثل سعر العموم والبونص والصلاحية) حتى لو لم تكن ضمن الأعمدة الأساسية للتطبيق.
+  Object.keys(row).forEach(key=>{if(!(key in normalized))normalized[key]=row[key]});
   const rowNumber=row._row??row.rowNum??row.rowNumber??row.__rowNum__;
   if(rowNumber!==undefined&&rowNumber!==null&&rowNumber!=="")normalized._row=rowNumber;
   if(row._localOnly!==undefined)normalized._localOnly=row._localOnly;
@@ -448,31 +450,121 @@ function printWarehouseOrder(row){
  const order=(Array.isArray(db.orders)?db.orders:[]).find(o=>String(o._row)===String(row));
  if(!order){alert("تعذر العثور على الطلبية");return}
  const orderId=String(order["رقم الطلب"]??"").trim();
- let items=(Array.isArray(db.details)?db.details:[])
-  .filter(d=>String(orderDetailValue(d,"رقم الطلب",1,["رقم الطلبية","orderId","Order ID"])).trim()===orderId)
-  .map(d=>({name:String(orderDetailValue(d,"اسم الدواء",4,["اسم الصنف","الدواء","productName"])).trim(),qty:Number(orderDetailValue(d,"الكمية",6,["الكمية المطلوبة","quantity","qty"])||0)}))
-  .filter(x=>x.name&&Number.isFinite(x.qty)&&x.qty>0);
- if(!items.length)items=parseOrderItems(order["تفاصيل الأدوية والكمية"]).map(x=>({name:x["اسم الدواء"],qty:x["الكمية"]}));
+ const warehouseCode=order["كود المستودع"]||user?.warehouseCode||user?.["كود المستودع"];
  const identity=warehouseOrderIdentity();
- const warehouseName=String(order["اسم المستودع"]||identity.warehouse?.["اسم المستودع"]||user?.warehouseName||user?.whName||"المستودع").trim();
+ const warehouse=warehouseByCode(warehouseCode)||identity.warehouse||{};
+ const warehouseName=String(order["اسم المستودع"]||warehouse["اسم المستودع"]||user?.warehouseName||user?.whName||"المستودع").trim();
  const pharmacy=String(order["اسم الصيدلية"]||"—").trim();
  const governorate=String(order["المحافظة"]||"—").trim();
- const status=String(order["حالة الطلب"]||"جديد").trim();
- const total=money(order["اجمالي الفاتورة"]);
- const printedAt=new Date().toLocaleString("ar-SY",{dateStyle:"medium",timeStyle:"short"});
- const safe=s=>esc(String(s??""));
- const rowsHtml=items.length?items.map((item,i)=>`<tr><td>${i+1}</td><td>${safe(item.name)}</td><td>${safe(item.qty)}</td></tr>`).join(""):`<tr><td colspan="3" class="empty">لا توجد تفاصيل أصناف مسجلة لهذه الطلبية</td></tr>`;
- const win=window.open("","_blank","width=900,height=700");
- if(!win){alert("يرجى السماح بالنوافذ المنبثقة لإتمام طباعة الطلبية");return}
+ const details=(Array.isArray(db.details)?db.details:[])
+  .filter(d=>String(orderDetailValue(d,"رقم الطلب",1,["رقم الطلبية","orderId","Order ID"])).trim()===orderId);
+ let items=details.map(d=>({
+  name:String(orderDetailValue(d,"اسم الدواء",4,["اسم الصنف","الدواء","productName"])).trim(),
+  qty:Number(orderDetailValue(d,"الكمية",6,["الكمية المطلوبة","quantity","qty"])||0),
+  detailPrice:Number(orderDetailValue(d,"سعر الواحدة",5,["السعر","price","unitPrice"])||0),
+  note:String(orderDetailValue(d,"ملاحظات",9,["ملاحظة","تاريخ الصلاحية","الصلاحية","expiry"])||"")
+ })).filter(x=>x.name&&Number.isFinite(x.qty)&&x.qty>0);
+ if(!items.length)items=parseOrderItems(order["تفاصيل الأدوية والكمية"]).map(x=>({name:x["اسم الدواء"],qty:x["الكمية"],detailPrice:0,note:""}));
+ const products=productsFor(warehouseCode);
+ const productFor=name=>products.find(p=>normKey(p["اسم الدواء"])===normKey(name))||{};
+ const getField=(obj,terms)=>{
+  const keys=Object.keys(obj||{});
+  const norm=x=>normalizeHeaderKey(x);
+  const found=keys.find(k=>terms.some(t=>norm(k)===norm(t)) || terms.some(t=>norm(k).includes(norm(t))));
+  return found===undefined?"":obj[found];
+ };
+ const num=v=>{
+  const normalized=String(v??"").replace(/[٠-٩]/g,d=>"٠١٢٣٤٥٦٧٨٩".indexOf(d)).replace(/[٬,،\s]/g,"").replace(/٫/g,".");
+  const n=Number(normalized);return Number.isFinite(n)?n:0;
+ };
+ const fmt=n=>num(n).toLocaleString("en-US",{maximumFractionDigits:2});
+ const pct=(retail,unit)=>retail>0?Math.max(0,(retail-unit)/retail*100):0;
+ items=items.map(item=>{
+  const p=productFor(item.name);
+  const unit=num(getField(p,["سعر الصيدلي الفردي","السعر الفردي","الإفرادي","الافرادي","سعر الواحدة","السعر"]))||item.detailPrice;
+  const retail=num(getField(p,["سعر العموم","العموم","سعر الجمهور","السعر العام"]))||unit;
+  const bonus=num(getField(p,["البونص","البونص/الهدايا","الهدايا","الهدايا"]))||0;
+  const company=String(getField(p,["الشركة المصنعة","اسم الشركة","الشركة","العيار و الشركة"])||"—");
+  const expiry=String(getField(p,["تاريخ الصلاحية","الصلاحية","تاريخ الانتهاء","الانتهاء"])||"");
+  const note=[item.note,expiry].filter(Boolean).join(" — ");
+  return {...item,unit,retail,bonus,company,note,discount:pct(retail,unit)};
+ });
+ const gross=items.reduce((a,x)=>a+x.qty*x.retail,0);
+ const net=items.reduce((a,x)=>a+x.qty*x.unit,0);
+ const discount=Math.max(0,gross-net);
+ const safe=esc;
+ const dateRaw=String(order["تاريخ الطلب"]||order["التاريخ"]||order["تاريخ الإنشاء"]||order["createdAt"]||order["timestamp"]||"");
+ const parsedDate=dateRaw?new Date(dateRaw):null;
+ const dateText=parsedDate&&!Number.isNaN(parsedDate.getTime())?`${String(parsedDate.getDate()).padStart(2,"0")}-${String(parsedDate.getMonth()+1).padStart(2,"0")}-${parsedDate.getFullYear()}`:"—";
+ const representative=String(order["المندوب"]||order["اسم المندوب"]||order["ملاحظات"]||"—");
+ const numberWords=n=>{
+  n=Math.floor(Math.abs(num(n)));
+  if(!n)return "صفر";
+  const ones=["","واحد","اثنان","ثلاثة","أربعة","خمسة","ستة","سبعة","ثمانية","تسعة"];
+  const teens=["عشرة","أحد عشر","اثنا عشر","ثلاثة عشر","أربعة عشر","خمسة عشر","ستة عشر","سبعة عشر","ثمانية عشر","تسعة عشر"];
+  const tens=["","","عشرون","ثلاثون","أربعون","خمسون","ستون","سبعون","ثمانون","تسعون"];
+  const hundreds=["","مائة","مائتان","ثلاثمائة","أربعمائة","خمسمائة","ستمائة","سبعمائة","ثمانمائة","تسعمائة"];
+  function under1000(v){
+   const h=Math.floor(v/100),r=v%100,parts=[];
+   if(h)parts.push(hundreds[h]);
+   if(r>=10&&r<20)parts.push(teens[r-10]);
+   else if(r>=20){if(r%10)parts.push(ones[r%10]);parts.push(tens[Math.floor(r/10)])}
+   else if(r)parts.push(ones[r]);
+   return parts.join(" و ");
+  }
+  const scales=[["",""],["ألف","ألفان"],["مليون","مليونان"],["مليار","ملياران"],["ترليون","ترليونان"]];
+  const chunks=[];while(n>0){chunks.push(n%1000);n=Math.floor(n/1000)}
+  const out=[];
+  for(let i=chunks.length-1;i>=0;i--){
+   const v=chunks[i];if(!v)continue;
+   if(i===0){out.push(under1000(v));continue}
+   const [one,two]=scales[i]||["",""];
+   if(v===1)out.push(one);
+   else if(v===2)out.push(two);
+   else if(v>=3&&v<=10)out.push(under1000(v)+" "+(["","آلاف","ملايين","مليارات","ترليونات"][i]||one+"ات"));
+   else out.push(under1000(v)+" "+one);
+  }
+  return out.join(" و ");
+ };
+ const totalWords=numberWords(net);
+ const logo="IMG-20261222-WA0005.jpg";
+ const rowsHtml=items.length?items.map((x,i)=>`<tr>
+  <td>${i+1}</td><td>${safe(x.company)}</td><td>${safe(x.name)}</td><td>${fmt(x.qty)}</td>
+  <td>${fmt(x.bonus)}</td><td>${fmt(x.unit)}</td><td>${fmt(x.qty*x.unit)}</td>
+  <td>${fmt(x.retail)}</td><td>${fmt(x.discount)}%</td><td>${safe(x.note||"—")}</td>
+ </tr>`).join(""):`<tr><td colspan="10">لا توجد أصناف مسجلة</td></tr>`;
+ const win=window.open("","_blank","width=1100,height=800");
+ if(!win){alert("يرجى السماح بالنوافذ المنبثقة لإتمام طباعة الفاتورة");return}
  win.document.open();
- win.document.write(`<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>فاتورة الطلب ${safe(orderId)}</title><style>
- *{box-sizing:border-box}body{margin:0;padding:28px;background:#f3f5f8;color:#18283d;font-family:Tahoma,Arial,sans-serif;font-size:14px}.invoice{max-width:820px;margin:auto;background:#fff;padding:34px;border:1px solid #e1e6ed}.head{display:flex;justify-content:space-between;align-items:flex-start;gap:20px;border-bottom:3px solid #173b67;padding-bottom:20px}.brand{font-size:27px;font-weight:800;color:#173b67}.warehouse{font-size:17px;font-weight:700;margin-top:8px}.tag{color:#607086;font-size:12px;margin-top:5px}.meta{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:22px 0}.meta div{background:#f6f8fb;border:1px solid #e7ebf1;border-radius:8px;padding:12px}.meta b{display:block;color:#63748a;font-size:12px;margin-bottom:5px}.section-title{font-size:16px;margin:20px 0 10px;color:#173b67}table{width:100%;border-collapse:collapse;margin-top:10px}th,td{border:1px solid #dfe5ec;padding:12px;text-align:right}th{background:#edf3fa;color:#173b67}td:first-child,th:first-child{text-align:center;width:55px}td:last-child,th:last-child{text-align:center;width:130px}.empty{text-align:center;color:#718096}.totalbox{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-top:22px;padding:18px;background:#edf4fc;border:2px solid #c8d9ed;border-radius:10px}.amount{font-size:21px;font-weight:800;color:#173b67}.state{font-weight:800;padding:7px 12px;border-radius:20px;background:#fff;border:1px solid #cbd7e5}.signatures{display:grid;grid-template-columns:1fr 1fr;gap:50px;margin-top:55px}.signature{text-align:center;padding-top:12px;border-top:1px solid #65758a;font-weight:700}.foot{text-align:center;color:#8491a2;font-size:11px;margin-top:38px}@page{size:A4;margin:14mm}@media print{body{padding:0;background:#fff}.invoice{max-width:none;border:0;padding:0}.no-print{display:none!important}.meta div,.totalbox{break-inside:avoid}tr{break-inside:avoid}}</style></head><body><main class="invoice">
- <header class="head"><div><div class="brand">دوائي</div><div class="warehouse">${safe(warehouseName)}</div><div class="tag">فاتورة طلبية مستودع</div></div><div class="tag">نسخة للطباعة</div></header>
- <section class="meta"><div><b>رقم الطلب</b>${safe(orderId||"—")}</div><div><b>تاريخ ووقت الطباعة</b>${safe(printedAt)}</div><div><b>الصيدلية الطالبة</b>${safe(pharmacy)}</div><div><b>المحافظة</b>${safe(governorate)}</div></section>
- <h2 class="section-title">الأدوية والكميات المطلوبة</h2><table><thead><tr><th>#</th><th>اسم الدواء</th><th>الكمية المطلوبة</th></tr></thead><tbody>${rowsHtml}</tbody></table>
- <section class="totalbox"><div><div class="tag">إجمالي الفاتورة</div><div class="amount">${safe(total)}</div></div><div><div class="tag">حالة الطلب</div><div class="state">${safe(status)}</div></div></section>
- <section class="signatures"><div class="signature">توقيع أمين المستودع</div><div class="signature">توقيع المندوب / الصيدلية المستلمة</div></section><div class="foot">منصة دوائي لإدارة المستودعات والطلبيات</div>
- </main><script>window.onload=function(){setTimeout(function(){window.focus();window.print()},300)};<\/script></body></html>`);
+ win.document.write(`<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>مبيعات جملة - ${safe(orderId)}</title><style>
+ *{box-sizing:border-box}html,body{margin:0;padding:0;background:#fff;color:#111;font-family:Tahoma,Arial,sans-serif}
+ body{padding:12mm;font-size:12px}.invoice{width:100%;margin:auto}.header{display:grid;grid-template-columns:1fr 1.15fr 1fr;gap:12px;align-items:center;border-bottom:2px solid #111;padding-bottom:12px}
+ .side{line-height:2.05;font-size:12px}.side b{display:inline-block;min-width:94px}.center{text-align:center}.center h1{font-size:25px;margin:0 0 7px;font-weight:900}.warehouse{font-size:16px;font-weight:bold}.logo{width:74px;height:65px;object-fit:contain;margin-top:6px}
+ .meta-line{border-bottom:1px dotted #888;padding:2px 0}.items{width:100%;border-collapse:collapse;table-layout:fixed;margin-top:16px}
+ .items th,.items td{border:1.5px solid #000;padding:7px 4px;text-align:center;vertical-align:middle;overflow-wrap:anywhere}
+ .items th{color:#8b0000;font-weight:800;font-size:11px;background:#fff}
+ .items td{font-size:10.5px}.items th:nth-child(1){width:4%}.items th:nth-child(2){width:11%}.items th:nth-child(3){width:17%}.items th:nth-child(4),.items th:nth-child(5){width:7%}.items th:nth-child(6),.items th:nth-child(7),.items th:nth-child(8){width:10%}.items th:nth-child(9){width:7%}.items th:nth-child(10){width:17%}
+ .totals{margin-top:16px;border:1.5px solid #000;padding:10px 14px;display:grid;grid-template-columns:repeat(3,1fr);gap:10px;font-weight:bold}
+ .total-item{text-align:center}.total-item strong{display:block;margin-bottom:5px}.blue{color:#0755a5;font-size:16px}
+ .written{border:1.5px solid #000;border-top:0;padding:12px 10px;font-weight:bold;line-height:2}
+ .signatures{display:grid;grid-template-columns:1fr 1fr;gap:25%;margin-top:55px;text-align:center}
+ .signature{padding-top:9px;border-top:1px solid #111;font-weight:bold}
+ @page{size:A4 landscape;margin:10mm}@media print{body{padding:0}.invoice{width:100%}.items tr{break-inside:avoid} .totals,.written,.signatures{break-inside:avoid}}
+ </style></head><body><main class="invoice">
+ <header class="header">
+  <div class="side"><div class="meta-line"><b>التاريخ:</b>${safe(dateText)}</div><div class="meta-line"><b>الخط / المنطقة:</b>${safe(governorate)}</div></div>
+  <div class="center"><h1>مبيعات جملة</h1><div class="warehouse">${safe(warehouseName)}</div><img class="logo" src="${safe(logo)}" alt="شعار دوائي"></div>
+  <div class="side"><div class="meta-line"><b>رقم الفاتورة:</b>${safe(orderId||"—")}</div><div class="meta-line"><b>الصيدلي المحترم:</b>${safe(pharmacy)} — ${safe(governorate)}</div><div class="meta-line"><b>البيان / المندوب:</b>${safe(representative)}</div></div>
+ </header>
+ <table class="items"><thead><tr><th>م</th><th>الشركة</th><th>الصنف</th><th>الكمية</th><th>الهدايا</th><th>الإفرادي</th><th>الإجمالي</th><th>العموم</th><th>الحسم %</th><th>ملاحظات</th></tr></thead><tbody>${rowsHtml}</tbody></table>
+ <section class="totals">
+  <div class="total-item"><strong>إجمالي الفاتورة :</strong><span class="blue">${fmt(gross)} ل.س</span></div>
+  <div class="total-item"><strong>الحسم :</strong><span>${fmt(discount)} ل.س</span></div>
+  <div class="total-item"><strong>الصافي :</strong><span class="blue">${fmt(net)} ل.س</span></div>
+ </section>
+ <div class="written"><b>الصافي :</b> ${fmt(net)} ل.س — فقط ${safe(totalWords)} ليرة سورية لا غير</div>
+ <section class="signatures"><div class="signature">أمين المستودع</div><div class="signature">المندوب / الصيدلي المستلم</div></section>
+ </main><script>window.onload=function(){setTimeout(function(){window.focus();window.print()},350)};<\/script></body></html>`);
  win.document.close();
 }
 function orderDetailValue(detail,header,index,alternates=[]){
