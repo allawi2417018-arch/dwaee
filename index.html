@@ -730,8 +730,21 @@ function openProductEditor(productCode){
  if(!name||!strength||!Number.isFinite(price)||price<0||!Number.isFinite(quantity)||!Number.isInteger(quantity)||quantity<0)return notify("تحقق من الاسم والعيار والسعر والكمية",true);
  if(p._localOnly||!p._row)return notify("لا يوجد رقم صف محفوظ لهذا الدواء؛ أعد تحميل البيانات ثم حاول مجدداً",true);
  busyButton(btn,true);try{
-  const uploadedImage=await compressImage(f.get("imageFile"),300,.6),image=uploadedImage||(deleteImageRequested?"":(p["صورة"]||""));
+  // لا تعتمد على وجود File في FormData: المتصفح يعيد ملفاً فارغاً (size=0) عند عدم الاختيار.
+  // الأولوية: صورة جديدة، ثم الحذف الصريح، وإلا الاحتفاظ بالقيمة القديمة كما هي.
+  const imageInput=modal.querySelector('[name="imageFile"]');
+  const selectedFile=imageInput?.files?.[0]||null;
+  let image;
+  if(selectedFile&&selectedFile.size>0){
+   image=await compressImage(selectedFile,300,.6);
+   if(!image)throw Error("تعذرت قراءة الصورة الجديدة");
+  }else if(deleteImageRequested){
+   image="";
+  }else{
+   image=p["صورة"]??"";
+  }
   const changes=[[1,name],[2,strength],[3,price],[4,image],[7,quantity===0?"لا":available],[10,quantity]];
+  // أرسل تحديث الصورة دائماً، حتى عندما تكون القيمة هي الصورة القديمة أو سلسلة فارغة.
   for(const [col,value] of changes)await update("products",p._row,col,value);
   await readAll();close();renderPage();notify("تم تحديث بيانات الدواء بنجاح");
  }catch(err){notify(err.message||"تعذر تحديث بيانات الدواء",true)}finally{if(modal.isConnected)busyButton(btn,false,"حفظ التعديلات")}};
